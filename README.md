@@ -54,7 +54,9 @@ npx supabase functions deploy analyze-document
 npx supabase functions deploy natural-language-search
 ```
 
-The migrations create file and activity tables, file-management metadata, row-level policies, and a private `user-files` bucket with a 50 MB per-file limit. They are provided for review and have not been run against the hosted project. For manual SQL Editor setup, run `database/schema.sql`, then `supabase/storage-policies.sql`, then `supabase/migrations/20261108163000_file_management.sql` in that order.
+The migrations create file and activity tables, file-management metadata, row-level policies, and a private `user-files` bucket with a 50 MB per-file limit. They are provided for review and have not been run against the hosted project. For manual SQL Editor setup, run `database/schema.sql`, `supabase/migrations/20261108160000_intellivault_backend.sql`, `supabase/storage-policies.sql`, and `supabase/migrations/20261108163000_file_management.sql` in that order. The `20261108160000` migration creates the bucket and base Storage policies.
+
+The `20261108163000_file_management.sql` migration adds `deleted_at`, `is_favorite`, and `folder_id`, which are required by the file-management features. If the app reports any of these columns missing, apply that migration to the connected Supabase project before retrying.
 
 Never commit a real provider key or Supabase secret/service-role key. Provider keys belong in Supabase Edge Function secrets; the browser uses only the Supabase publishable key.
 
@@ -184,7 +186,7 @@ http://localhost:5500
 1. Create or use your existing Supabase project.
 2. Ensure the storage bucket `user-files` exists and remains private. The migration creates it.
 3. Add the existing Supabase URL and publishable key to the browser config from the current project.
-4. Review and apply the Supabase migrations with `npx supabase db push`, or run `database/schema.sql`, `supabase/storage-policies.sql`, and `supabase/migrations/20261108163000_file_management.sql` in that order in the SQL editor.
+4. Review and apply the Supabase migrations with `npx supabase db push`, or run `database/schema.sql`, `supabase/migrations/20261108160000_intellivault_backend.sql`, `supabase/storage-policies.sql`, and `supabase/migrations/20261108163000_file_management.sql` in that order in the SQL editor.
 
 ## AI Document Intelligence
 

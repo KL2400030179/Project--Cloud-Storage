@@ -1,5 +1,5 @@
 import { BUCKET_NAME, supabaseClient } from "./config.js";
-import { signUp, signIn, signOutUser, getSession } from "./auth.js";
+import { signUp, signIn, signOutUser, getSession, getCurrentUser } from "./auth.js";
 import {
   uploadFilesToCloud,
   listUserFiles,
@@ -50,6 +50,7 @@ let currentFiles = [];
 let currentActivities = [];
 let activeShareFile = null;
 let selectedLocalPdf = null;
+let selectedUploadFiles = [];
 
 document.addEventListener("DOMContentLoaded", initApp);
 
@@ -152,14 +153,14 @@ function bindUploadActions() {
   uploadBrowseBtn.addEventListener("click", () => fileInput.click());
 
   fileInput.addEventListener("change", () => {
-    const selectedFiles = Array.from(fileInput.files || []);
-    if (selectedFiles.length) {
-      setStatus(`${selectedFiles.length} file${selectedFiles.length === 1 ? "" : "s"} selected for upload.`);
+    selectedUploadFiles = Array.from(fileInput.files || []);
+    if (selectedUploadFiles.length) {
+      setStatus(`${selectedUploadFiles.length} file${selectedUploadFiles.length === 1 ? "" : "s"} selected for upload.`);
     }
   });
 
   uploadBtn.addEventListener("click", async () => {
-    const selectedFiles = Array.from(fileInput.files || []);
+    const selectedFiles = [...selectedUploadFiles];
     if (!selectedFiles.length) {
       showToast("Please select a file to upload.", "error");
       return;
@@ -185,38 +186,49 @@ function bindUploadActions() {
     await uploadSelectedFiles(droppedFiles);
   });
 
-  uploadDropZone.addEventListener("click", () => fileInput.click());
+  ["heroUploadBtn", "quickUploadBtn", "filesUploadBtn"].forEach((id) => {
+    document.getElementById(id).addEventListener("click", () => fileInput.click());
+  });
 }
 
 async function uploadSelectedFiles(files) {
-  if (!currentUser) {
-    showToast("Please log in before uploading files.", "error");
-    return;
-  }
-
-  uploadBtn.disabled = true;
-  setStatus(`Uploading ${files.length} file${files.length === 1 ? "" : "s"}...`);
-  setEdgeProcessingStatus("Validating, hashing and checking selected files before upload.", "Processing");
-
+  setButtonLoading(uploadBtn, true, "Uploading...");
+  setStatus(`Preparing ${files.length} file${files.length === 1 ? "" : "s"} for upload...`);
+  let uploadResults = [];
   try {
-    const results = await uploadFilesToCloud(files, currentUser);
+    const authenticatedUser = await getCurrentUser();
+    if (!authenticatedUser) {
+      currentUser = null;
+      resetAuthView();
+      showToast("Please log in before uploading files.", "error");
+      setStatus("Sign in before uploading files.");
+      return;
+    }
+
+    currentUser = authenticatedUser;
+    setStatus(`Uploading ${files.length} file${files.length === 1 ? "" : "s"}...`);
+    setEdgeProcessingStatus("Validating, hashing and checking selected files before upload.", "Processing");
+
+    const results = await uploadFilesToCloud(files, authenticatedUser);
+    uploadResults = results;
     let uploadedCount = 0;
     let duplicateCount = 0;
 
     for (const { file, result } of results) {
       if (result.ok) {
         uploadedCount += 1;
-        await logActivity(currentUser.id, "UPLOAD", result.file.id, file.name);
+        await logActivity(authenticatedUser.id, "UPLOAD", result.file.id, file.name);
       } else {
         if (result.duplicate) {
           duplicateCount += 1;
-          await logActivity(currentUser.id, "DUPLICATE_DETECTED", null, file.name);
+          await logActivity(authenticatedUser.id, "DUPLICATE_DETECTED", null, file.name);
         }
         showToast(`${file.name}: ${result.message}`, "error");
       }
     }
 
     fileInput.value = "";
+    selectedUploadFiles = [];
     if (uploadedCount) {
       showToast(`${uploadedCount} file${uploadedCount === 1 ? "" : "s"} uploaded successfully.`, "success");
       await loadDashboard();
@@ -226,8 +238,18 @@ async function uploadSelectedFiles(files) {
     const summary = `${uploadedCount} uploaded, ${failedCount} failed${duplicateCount ? ` (${duplicateCount} duplicate${duplicateCount === 1 ? "" : "s"})` : ""}.`;
     setStatus(summary);
     setEdgeProcessingStatus(summary, "Complete");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unexpected upload error.";
+    console.error("Upload flow failed:", error);
+    const uploadSucceeded = uploadResults.some(({ result }) => result.ok);
+    const failureMessage = uploadSucceeded
+      ? `Files uploaded, but a follow-up step failed: ${message}`
+      : `Upload failed: ${message}`;
+    showToast(failureMessage, "error");
+    setStatus(failureMessage);
+    setEdgeProcessingStatus("Upload failed. Review the error message and try again.", "Error");
   } finally {
-    uploadBtn.disabled = false;
+    setButtonLoading(uploadBtn, false, "Upload selected files");
   }
 }
 
@@ -257,10 +279,6 @@ function bindSearchControls() {
     navigateToPage("files");
     filesSearchInput.focus();
   });
-  ["heroUploadBtn", "quickUploadBtn", "filesUploadBtn"].forEach((id) => {
-    document.getElementById(id).addEventListener("click", () => document.getElementById("uploadBrowseBtn").click());
-  });
-
   document.getElementById("aiSummaryDashboardBtn")?.addEventListener("click", () => {
     navigateToPage("ai");
     document.getElementById("aiExistingPdf")?.focus();
@@ -604,15 +622,16 @@ function resetAuthView() {
   headerLogoutBtn.classList.add("hidden");
   headerEmail.textContent = "Not signed in";
   fileInput.value = "";
+  selectedUploadFiles = [];
 }
 
-function showDashboardView() {
+function showDashboardView(page = "dashboard") {
   authScreen.classList.add("hidden");
   dashboardScreen.classList.remove("hidden");
   headerLogoutBtn.classList.remove("hidden");
   headerEmail.textContent = currentUser?.email || "User";
   document.getElementById("userAvatar").textContent = (currentUser?.email || "IV").slice(0, 2).toUpperCase();
-  navigateToPage("dashboard");
+  navigateToPage(page);
 }
 
 function setStatus(message) {
@@ -641,10 +660,26 @@ async function loadDashboard() {
     return;
   }
 
-  showDashboardView();
+  const activePage = document.querySelector("[data-view]:not(.hidden)")?.dataset.view || "dashboard";
+  showDashboardView(activePage);
 
-  const fileResult = await listUserFiles(currentUser.id);
+  const fileList = document.getElementById("fileList");
+  fileList.setAttribute("aria-busy", "true");
+  fileList.innerHTML = '<div class="empty-state">Loading your files...</div>';
+
+  let fileResult;
+  try {
+    fileResult = await listUserFiles(currentUser.id);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unexpected file-listing error.";
+    console.error("File listing failed:", error);
+    fileResult = { files: [], error: { message } };
+  } finally {
+    fileList.removeAttribute("aria-busy");
+  }
+
   if (fileResult.error) {
+    fileList.innerHTML = `<div class="empty-state">${escapeHtml(fileResult.error.message)}</div>`;
     showToast(`Could not load your files: ${fileResult.error.message}`, "error");
     setStatus("File listing is unavailable. Check your connection and database migration.");
     return;

@@ -1,6 +1,21 @@
 import { BUCKET_NAME, supabaseClient } from "./config.js";
 import { validateFile, computeFileHash, formatFileSize } from "./edge.js";
 
+function addFileManagementSchemaHint(error) {
+  const message = error?.message || "Unknown database error.";
+  const details = [message, error?.details, error?.hint].filter(Boolean).join(" ");
+  const missingFileManagementColumn =
+    /(deleted_at|is_favorite|folder_id)/i.test(details) &&
+    /(column|schema cache|does not exist|could not find|not found)/i.test(details);
+
+  if (!missingFileManagementColumn) return error;
+
+  return {
+    ...error,
+    message: `${message} Apply supabase/migrations/20261108163000_file_management.sql in the Supabase SQL Editor, or run npx supabase db push.`
+  };
+}
+
 export function getFileType(fileName, mimeType = "") {
   const extension = fileName.split(".").pop()?.toLowerCase();
 
@@ -84,13 +99,14 @@ export async function checkDuplicateHash(userId, fileHash) {
       .limit(1);
 
     if (error) {
-      console.error("Duplicate lookup failed", error);
+      const reportedError = addFileManagementSchemaHint(error);
+      console.error("Duplicate lookup failed", reportedError);
       return {
         exists: false,
         existingFile: null,
         dbReady: false,
         error: {
-          message: `Duplicate detection failed: ${error.message}`
+          message: `Duplicate detection failed: ${reportedError.message}`
         }
       };
     }
@@ -230,6 +246,13 @@ export async function uploadFilesToCloud(files, user) {
 }
 
 export async function listUserFiles(userId) {
+  if (!userId) {
+    return {
+      files: [],
+      error: { message: "Sign in before loading your files." }
+    };
+  }
+
   const { data, error } = await supabaseClient
     .from("files")
     .select("*")
@@ -238,8 +261,9 @@ export async function listUserFiles(userId) {
     .order("created_at", { ascending: false });
 
   if (error) {
-    console.error("List files failed:", error);
-    return { files: [], error };
+    const reportedError = addFileManagementSchemaHint(error);
+    console.error("List files failed:", reportedError);
+    return { files: [], error: reportedError };
   }
 
   return { files: data || [], error: null };
@@ -444,7 +468,7 @@ export async function downloadFile(file) {
 
   if (error) {
     console.error("Download failed:", error);
-    return { ok: false, message: "Download failed. Please try again." };
+    return { ok: false, message: `Download failed: ${error.message}` };
   }
 
   const blobUrl = URL.createObjectURL(data);
@@ -454,7 +478,7 @@ export async function downloadFile(file) {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(blobUrl);
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
 
   return { ok: true };
 }
@@ -466,7 +490,7 @@ export async function createSignedShareLink(file, expirySeconds = 3600) {
 
   if (error) {
     console.error("Share link creation failed:", error);
-    return { ok: false, message: "Could not create a secure share link." };
+    return { ok: false, message: `Could not create a secure share link: ${error.message}` };
   }
 
   return { ok: true, signedUrl: data?.signedUrl || "" };

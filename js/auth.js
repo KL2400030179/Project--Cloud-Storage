@@ -4,7 +4,7 @@ export async function getCurrentUser() {
   const { data, error } = await supabaseClient.auth.getUser();
   if (error) {
     console.error("Auth check failed", error);
-    return null;
+    throw new Error(`Could not verify your session: ${error.message}`);
   }
 
   return data?.user ?? null;
