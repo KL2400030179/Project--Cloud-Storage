@@ -231,7 +231,8 @@ async function uploadSelectedFiles(files) {
     selectedUploadFiles = [];
     if (uploadedCount) {
       showToast(`${uploadedCount} file${uploadedCount === 1 ? "" : "s"} uploaded successfully.`, "success");
-      await loadDashboard();
+      const refreshed = await loadDashboard();
+      if (!refreshed) return;
     }
 
     const failedCount = results.length - uploadedCount;
@@ -657,7 +658,7 @@ function setButtonLoading(button, loading, label) {
 async function loadDashboard() {
   if (!currentUser) {
     resetAuthView();
-    return;
+    return false;
   }
 
   const activePage = document.querySelector("[data-view]:not(.hidden)")?.dataset.view || "dashboard";
@@ -681,8 +682,8 @@ async function loadDashboard() {
   if (fileResult.error) {
     fileList.innerHTML = `<div class="empty-state">${escapeHtml(fileResult.error.message)}</div>`;
     showToast(`Could not load your files: ${fileResult.error.message}`, "error");
-    setStatus("File listing is unavailable. Check your connection and database migration.");
-    return;
+    setStatus(`File listing failed: ${fileResult.error.message}`);
+    return false;
   }
   currentFiles = fileResult.files;
   refreshAISummaryFileOptions();
@@ -700,6 +701,7 @@ async function loadDashboard() {
   renderActivitySummary(activityItems);
   renderSharedFiles();
   renderVisibleFiles();
+  return true;
 }
 
 function renderVisibleFiles() {

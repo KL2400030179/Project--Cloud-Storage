@@ -77,6 +77,12 @@ export function getFileType(fileName, mimeType = "") {
   return "Other";
 }
 
+function belongsToUserStoragePath(storagePath, userId) {
+  return typeof storagePath === "string" &&
+    storagePath.startsWith(`${userId}/`) &&
+    storagePath.length > userId.length + 1;
+}
+
 export async function checkDuplicateHash(userId, fileHash) {
   if (!userId || !fileHash) {
     return {
@@ -184,8 +190,13 @@ export async function uploadFileToCloud(file, user) {
   });
 
   if (uploadError) {
-    console.error("Upload error:", uploadError);
-    return { ok: false, message: `Upload failed: ${uploadError.message}` };
+    console.error("Supabase Storage upload failed", {
+      bucket: BUCKET_NAME,
+      storagePath,
+      userId: user.id,
+      error: uploadError
+    });
+    return { ok: false, message: `Upload to "${BUCKET_NAME}" failed: ${uploadError.message}` };
   }
 
   const metadata = {
@@ -208,10 +219,20 @@ export async function uploadFileToCloud(file, user) {
     .single();
 
   if (insertError) {
-    console.error("Metadata insert failed:", insertError);
+    console.error("File uploaded to Storage but metadata insert failed", {
+      bucket: BUCKET_NAME,
+      storagePath,
+      userId: user.id,
+      error: insertError
+    });
     const { error: cleanupError } = await supabaseClient.storage.from(BUCKET_NAME).remove([storagePath]);
     if (cleanupError) {
-      console.error("Storage cleanup failed:", cleanupError);
+      console.error("Could not remove the object after its metadata insert failed", {
+        bucket: BUCKET_NAME,
+        storagePath,
+        userId: user.id,
+        error: cleanupError
+      });
     }
 
     return {
@@ -262,11 +283,42 @@ export async function listUserFiles(userId) {
 
   if (error) {
     const reportedError = addFileManagementSchemaHint(error);
-    console.error("List files failed:", reportedError);
+    console.error("Supabase file metadata retrieval failed", {
+      table: "files",
+      userId,
+      bucket: BUCKET_NAME,
+      error: reportedError
+    });
     return { files: [], error: reportedError };
   }
 
-  return { files: data || [], error: null };
+  const seenIds = new Set();
+  const seenPaths = new Set();
+  const files = (data || []).filter((file) => {
+    if (!belongsToUserStoragePath(file.storage_path, userId)) {
+      console.warn("Skipping file metadata with a Storage path outside the signed-in user's folder", {
+        fileId: file.id,
+        userId,
+        storagePath: file.storage_path
+      });
+      return false;
+    }
+
+    if (seenIds.has(file.id) || seenPaths.has(file.storage_path)) {
+      console.warn("Skipping duplicate file metadata row", {
+        fileId: file.id,
+        userId,
+        storagePath: file.storage_path
+      });
+      return false;
+    }
+
+    seenIds.add(file.id);
+    seenPaths.add(file.storage_path);
+    return true;
+  });
+
+  return { files, error: null };
 }
 
 export async function moveFileToTrash(file) {
